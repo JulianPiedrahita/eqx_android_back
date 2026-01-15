@@ -1,0 +1,8 @@
+
+fastapi
+uvicorn[standard]
+passlib[bcrypt]
+python-jose[cryptography]
+PyJWT
+email-validator
+pydantic
