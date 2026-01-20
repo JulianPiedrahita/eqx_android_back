@@ -1,8 +1,12 @@
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.api import auth
+from app.core.logging_config import setup_logging
 
+
+setup_logging()
 app = FastAPI(title="Mobile Backend API", version="1.0.0")
 
 # CORS restrictivo: solo permite origenes seguros

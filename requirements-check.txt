@@ -1,0 +1,2 @@
+# Para revisión de dependencias
+safety

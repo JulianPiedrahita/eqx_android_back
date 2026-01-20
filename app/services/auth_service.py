@@ -1,60 +1,56 @@
 import os
 from pydantic import EmailStr
 from passlib.context import CryptContext
-import jwt
+from jose import jwt
 from time import time
+from app.core.login_limiter import check_login_attempts
+from app.core.audit import log_change
+from app.core.captcha import verify_captcha
+from app.core.logging_config import setup_logging
+from app.domain.security_fields import SecurityFields
+from app.infrastructure.firebase_client import create_firebase_user
+from app.core.security import verify_password, create_access_token
 
-# Gestión segura de secretos
-SECRET_KEY = os.getenv("SECRET_KEY", "testsecret")
-ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-# Limitar intentos de login (simple, en memoria)
-LOGIN_ATTEMPTS = {}
-MAX_ATTEMPTS = 5
-LOCK_TIME = 300  # segundos
+setup_logging()
 
 class User:
-	def __init__(self, email, hashed_password):
+	def __init__(self, email, hashed_password, security_fields=None):
 		self.email = email
 		self.hashed_password = hashed_password
 		self.token = None
+		self.security_fields = security_fields or SecurityFields()
 
 def get_user_by_email(email: EmailStr):
 	# Usuario de ejemplo para pruebas
 	if email == "test@example.com":
 		# Contraseña: "testpassword"
-		hashed = pwd_context.hash("testpassword")
+		hashed = CryptContext(schemes=["bcrypt"]).hash("testpassword")
 		return User(email, hashed)
 	return None
 
-def verify_password(plain_password, hashed_password):
-	return pwd_context.verify(plain_password, hashed_password)
+def register_user(email: EmailStr, password: str, captcha_token: str = None, extra_data: dict = None, use_firebase: bool = False):
+	if captcha_token and not verify_captcha(captcha_token):
+		raise Exception("Captcha inválido")
+	hashed = CryptContext(schemes=["bcrypt"]).hash(password)
+	if use_firebase:
+		user = create_firebase_user(email, password, extra_data)
+		log_change(user.uid, "register", "firebase")
+		return user
+	# Local DB (ejemplo)
+	user = User(email, hashed, SecurityFields(**(extra_data or {})))
+	log_change(email, "register", "local")
+	return user
 
-def create_access_token(data: dict):
-	return jwt.encode(data, SECRET_KEY, algorithm=ALGORITHM)
-
-def authenticate_user(email: EmailStr, password: str):
-	now = time()
-	# Verificar si el usuario está bloqueado
-	if email in LOGIN_ATTEMPTS:
-		attempts, last_fail = LOGIN_ATTEMPTS[email]
-		if attempts >= MAX_ATTEMPTS and now - last_fail < LOCK_TIME:
-			return None  # Usuario bloqueado temporalmente
-		elif now - last_fail >= LOCK_TIME:
-			LOGIN_ATTEMPTS[email] = (0, 0)
-
+def authenticate_user(email: EmailStr, password: str, captcha_token: str = None):
+	check_login_attempts(email)
+	if captcha_token and not verify_captcha(captcha_token):
+		log_change(email, "login_fail", "captcha")
+		return None
 	user = get_user_by_email(email)
 	if not user or not verify_password(password, user.hashed_password):
-		# Registrar intento fallido
-		if email in LOGIN_ATTEMPTS:
-			attempts, _ = LOGIN_ATTEMPTS[email]
-			LOGIN_ATTEMPTS[email] = (attempts + 1, now)
-		else:
-			LOGIN_ATTEMPTS[email] = (1, now)
+		log_change(email, "login_fail", "bad_credentials")
 		return None
-	# Resetear intentos al éxito
-	LOGIN_ATTEMPTS[email] = (0, 0)
 	user.token = create_access_token({"sub": user.email})
+	user.security_fields.last_login = str(time())
+	log_change(email, "login_success")
 	return user
